@@ -1,12 +1,13 @@
 import base64
 import ctypes
 import io
+from pathlib import Path
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import mss
-from PIL import Image, ImageEnhance, ImageTk
+from PIL import Image, ImageEnhance, ImageGrab, ImageTk
 import requests
 
 
@@ -83,6 +84,8 @@ class App:
         self.root.minsize(1020, 700)
         self.root.configure(bg=PALETTE["bg"])
         self.root.bind("<Control-Return>", lambda _e: self.ask())
+        self.root.bind("<Control-v>", self._on_paste)
+        self.root.bind("<Control-V>", self._on_paste)
 
     def _configure_styles(self):
         style = ttk.Style(self.root)
@@ -389,18 +392,33 @@ class App:
         shot_btns.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.capture_btn = ttk.Button(
             shot_btns,
-            text="Capture screen (2s)",
+            text="Capture (2s)",
             style="Primary.TButton",
             command=self.capture,
         )
         self.capture_btn.pack(side="left")
         self.region_btn = ttk.Button(
             shot_btns,
-            text="Capture region",
+            text="Region",
             style="Secondary.TButton",
             command=self.capture_region,
         )
-        self.region_btn.pack(side="left", padx=(8, 0))
+        self.region_btn.pack(side="left", padx=(6, 0))
+        self.upload_btn = ttk.Button(
+            shot_btns,
+            text="Upload",
+            style="Secondary.TButton",
+            command=self.upload_image,
+        )
+        self.upload_btn.pack(side="left", padx=(6, 0))
+        self.zoom_btn = ttk.Button(
+            shot_btns,
+            text="Zoom",
+            style="Secondary.TButton",
+            command=self.open_zoom_viewer,
+            state="disabled",
+        )
+        self.zoom_btn.pack(side="left", padx=(6, 0))
         ttk.Button(
             shot_btns, text="Clear", style="Secondary.TButton", command=self.clear
         ).pack(side="right")
@@ -417,7 +435,7 @@ class App:
 
         self.image = tk.Label(
             preview_well,
-            text="No screenshot captured\n\nClick 'Capture screen (2s)' or 'Capture region' to begin.",
+            text="No image loaded\n\nUse Capture (2s), Region, Upload, or press Ctrl+V to paste an image.",
             bg=PALETTE["surface_alt"],
             fg=PALETTE["text_dim"],
             font=("Segoe UI", 10),
@@ -425,6 +443,7 @@ class App:
             wraplength=380,
         )
         self.image.pack(fill="both", expand=True, padx=8, pady=8)
+        self.image.bind("<Double-Button-1>", lambda _e: self.open_zoom_viewer())
 
         # Question Card
         q_outer, q_card = self._make_card(left_col)
@@ -644,22 +663,193 @@ class App:
         self.shot = None
         self.preview = None
         self.resolution_var.set("")
+        self.zoom_btn.configure(state="disabled")
         self.image.configure(
             image="",
-            text="No screenshot captured\n\nClick 'Capture screen (2s)' or 'Capture region' to begin.",
+            cursor="",
+            text="No image loaded\n\nUse Capture (2s), Region, Upload, or press Ctrl+V to paste an image.",
         )
         self._set_status("Screenshot cleared.", "info")
 
     def _set_shot(self, image: Image.Image, status_msg: str):
-        self.shot = image
+        self.shot = image.convert("RGB") if image.mode != "RGB" else image
         self.resolution_var.set(f"{self.shot.width} × {self.shot.height}")
         p = self.shot.copy()
         max_w = max(self.image.winfo_width() - 16, 420)
         max_h = max(self.image.winfo_height() - 16, 260)
         p.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
         self.preview = ImageTk.PhotoImage(p)
-        self.image.configure(image=self.preview, text="")
+        self.image.configure(image=self.preview, text="", cursor="hand2")
+        self.zoom_btn.configure(state="normal")
         self._set_status(status_msg, "success")
+
+    def upload_image(self):
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Select screenshot or photo",
+            filetypes=[
+                ("Image files", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tiff"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        try:
+            with Image.open(path) as img:
+                loaded = img.convert("RGB")
+            self._set_shot(
+                loaded,
+                f"Loaded {Path(path).name}. Review it before asking AI.",
+            )
+        except Exception as e:
+            self._set_status(f"Failed to open image: {e}", "error")
+
+    def _on_paste(self, event=None):
+        try:
+            clip = ImageGrab.grabclipboard()
+        except Exception:
+            clip = None
+
+        if isinstance(clip, Image.Image):
+            self._set_shot(
+                clip.convert("RGB"),
+                "Pasted image from clipboard. Review it before asking AI.",
+            )
+            return "break"
+
+        if isinstance(clip, list) and clip:
+            candidate = Path(clip[0])
+            image_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff"}
+            if candidate.is_file() and candidate.suffix.lower() in image_exts:
+                try:
+                    with Image.open(candidate) as img:
+                        loaded = img.convert("RGB")
+                    self._set_shot(
+                        loaded,
+                        f"Pasted {candidate.name} from clipboard. Review it before asking AI.",
+                    )
+                    return "break"
+                except Exception as e:
+                    self._set_status(f"Failed to paste image: {e}", "error")
+                    return "break"
+
+        if event is not None and event.widget == self.question:
+            return None
+        self._set_status("No image found in clipboard.", "warning")
+        return None
+
+    def open_zoom_viewer(self):
+        if self.shot is None:
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Screenshot Zoom Inspector — {self.shot.width} × {self.shot.height}")
+        win.configure(bg=PALETTE["bg"])
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        vw = min(max(int(sw * 0.85), 960), 1520)
+        vh = min(max(int(sh * 0.85), 680), 980)
+        vx = max((sw - vw) // 2, 0)
+        vy = max((sh - vh) // 2 - 20, 0)
+        win.geometry(f"{vw}x{vh}+{vx}+{vy}")
+        win.transient(self.root)
+
+        toolbar = ttk.Frame(win, style="Card.TFrame", padding=(12, 8))
+        toolbar.pack(fill="x")
+
+        zoom_pct_var = tk.StringVar(value="100%")
+        state = {"scale": 1.0, "photo": None}
+
+        canvas_wrap = ttk.Frame(win, style="App.TFrame")
+        canvas_wrap.pack(fill="both", expand=True)
+        canvas_wrap.rowconfigure(0, weight=1)
+        canvas_wrap.columnconfigure(0, weight=1)
+
+        canvas = tk.Canvas(
+            canvas_wrap,
+            bg=PALETTE["surface_alt"],
+            highlightthickness=0,
+            bd=0,
+            cursor="fleur",
+        )
+        canvas.grid(row=0, column=0, sticky="nsew")
+
+        v_scroll = ttk.Scrollbar(
+            canvas_wrap,
+            orient="vertical",
+            command=canvas.yview,
+            style="Dark.Vertical.TScrollbar",
+        )
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll = ttk.Scrollbar(
+            canvas_wrap, orient="horizontal", command=canvas.xview
+        )
+        h_scroll.grid(row=1, column=0, sticky="ew")
+        canvas.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+
+        def render(new_scale: float):
+            if self.shot is None:
+                return
+            scale = max(0.2, min(5.0, new_scale))
+            state["scale"] = scale
+            nw = max(1, int(self.shot.width * scale))
+            nh = max(1, int(self.shot.height * scale))
+            resized = self.shot.resize((nw, nh), Image.Resampling.LANCZOS)
+            state["photo"] = ImageTk.PhotoImage(resized)
+            canvas.delete("all")
+            canvas.create_image(0, 0, anchor="nw", image=state["photo"])
+            canvas.configure(scrollregion=(0, 0, nw, nh))
+            zoom_pct_var.set(f"{int(round(scale * 100))}%")
+
+        def fit_window():
+            win.update_idletasks()
+            cw = max(canvas.winfo_width(), vw - 40)
+            ch = max(canvas.winfo_height(), vh - 80)
+            fit_scale = min(cw / self.shot.width, ch / self.shot.height, 1.0)
+            render(fit_scale)
+
+        ttk.Button(
+            toolbar,
+            text="−",
+            style="Secondary.TButton",
+            command=lambda: render(state["scale"] / 1.25),
+        ).pack(side="left")
+        ttk.Label(
+            toolbar, textvariable=zoom_pct_var, width=6, anchor="center", style="CardTitle.TLabel"
+        ).pack(side="left", padx=6)
+        ttk.Button(
+            toolbar,
+            text="+",
+            style="Secondary.TButton",
+            command=lambda: render(state["scale"] * 1.25),
+        ).pack(side="left")
+        ttk.Button(
+            toolbar,
+            text="100%",
+            style="Secondary.TButton",
+            command=lambda: render(1.0),
+        ).pack(side="left", padx=(10, 0))
+        ttk.Button(
+            toolbar,
+            text="Fit",
+            style="Secondary.TButton",
+            command=fit_window,
+        ).pack(side="left", padx=(6, 0))
+        ttk.Label(
+            toolbar,
+            text="Scroll to zoom  •  Drag to pan  •  Esc to close",
+            style="CardHint.TLabel",
+        ).pack(side="right")
+
+        canvas.bind("<ButtonPress-1>", lambda e: canvas.scan_mark(e.x, e.y))
+        canvas.bind("<B1-Motion>", lambda e: canvas.scan_dragto(e.x, e.y, gain=1))
+        canvas.bind(
+            "<MouseWheel>",
+            lambda e: render(state["scale"] * (1.15 if e.delta > 0 else 1 / 1.15)),
+        )
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.focus_force()
+        fit_window()
 
     def capture(self):
         self.root.withdraw()
