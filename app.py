@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import mss
-from PIL import Image, ImageTk
+from PIL import Image, ImageEnhance, ImageTk
 import requests
 
 
@@ -30,7 +30,7 @@ PALETTE = {
 }
 
 QUICK_PROMPTS = [
-    ("What's on screen?", "What is on my screen? Guide me on what to do next."),
+    ("What's on screen?", "What is on my screen? explain"),
     ("Explain error", "Explain any error or warning shown on my screen and how to fix it."),
     ("Next steps", "What are the exact next steps I should take on this screen?"),
 ]
@@ -52,6 +52,9 @@ class App:
         self.shot: Image.Image | None = None
         self.preview: ImageTk.PhotoImage | None = None
         self._busy = False
+        self._progress_pct = 0
+        self._progress_after_id = None
+        self._hide_after_id = None
 
         self.url = tk.StringVar(value="http://10.10.10.66:8085")
         self.model = tk.StringVar(value="qwen2.5vl:7b")
@@ -69,9 +72,15 @@ class App:
         self._set_answer_placeholder()
 
     def _configure_window(self):
-        self.root.title("GuideMe AI | Screen Assistant")
-        self.root.geometry("1120x780")
-        self.root.minsize(860, 640)
+        self.root.title("Screen Assistant by AI")
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        w = min(max(int(sw * 0.78), 1200), 1440)
+        h = min(max(int(sh * 0.84), 820), 960)
+        x = max((sw - w) // 2, 0)
+        y = max((sh - h) // 2 - 20, 0)
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self.root.minsize(1020, 700)
         self.root.configure(bg=PALETTE["bg"])
         self.root.bind("<Control-Return>", lambda _e: self.ask())
 
@@ -262,18 +271,16 @@ class App:
         header.columnconfigure(0, weight=1)
 
         title_block = ttk.Frame(header, style="App.TFrame")
-        title_block.grid(row=0, column=0, sticky="w")
+        title_block.grid(row=0, column=0, sticky="w", padx=(0, 20))
 
         title_row = ttk.Frame(title_block, style="App.TFrame")
         title_row.pack(anchor="w")
-        ttk.Label(title_row, text="GuideMe AI", style="Title.TLabel").pack(side="left")
-        ttk.Label(title_row, text="v0.1 LAN", style="Badge.TLabel").pack(
-            side="left", padx=(10, 0), pady=(4, 0)
-        )
+        ttk.Label(title_row, text="Screen Assistant by AI", style="Title.TLabel").pack(side="left")
         ttk.Label(
             title_block,
             text="Capture your screen, ask a question, and get safe step-by-step guidance.",
             style="Subtitle.TLabel",
+            wraplength=460,
         ).pack(anchor="w", pady=(2, 0))
 
         conn_bar = ttk.Frame(header, style="App.TFrame")
@@ -323,12 +330,37 @@ class App:
             status_inner, textvariable=self.status, style="Status.TLabel"
         ).pack(side="left", fill="x", expand=True)
 
-        self.progress = ttk.Progressbar(
-            status_inner,
-            mode="indeterminate",
-            length=130,
-            style="Accent.Horizontal.TProgressbar",
+        self.progress_wrap = ttk.Frame(status_inner, style="Card.TFrame")
+        self.progress_canvas = tk.Canvas(
+            self.progress_wrap,
+            width=178,
+            height=16,
+            bg=PALETTE["surface"],
+            highlightthickness=0,
+            bd=0,
         )
+        self.progress_canvas.pack(side="left")
+        self._progress_boxes = []
+        for i in range(10):
+            x1 = i * 18
+            box = self.progress_canvas.create_rectangle(
+                x1,
+                2,
+                x1 + 14,
+                14,
+                fill=PALETTE["surface_alt"],
+                outline=PALETTE["border"],
+                width=1,
+            )
+            self._progress_boxes.append(box)
+        self.progress_label = ttk.Label(
+            self.progress_wrap,
+            text="0%",
+            width=5,
+            anchor="e",
+            style="CardHint.TLabel",
+        )
+        self.progress_label.pack(side="left", padx=(6, 0))
 
         # Left column: Preview + Question
         left_col = ttk.Frame(container, style="App.TFrame")
@@ -340,33 +372,38 @@ class App:
         # Screenshot Card
         shot_outer, shot_card = self._make_card(left_col)
         shot_outer.grid(row=0, column=0, sticky="nsew", pady=(0, 12))
-        shot_card.rowconfigure(1, weight=1)
+        shot_card.rowconfigure(2, weight=1)
         shot_card.columnconfigure(0, weight=1)
 
         shot_hdr = ttk.Frame(shot_card, style="Card.TFrame")
-        shot_hdr.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        shot_hdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
 
-        shot_title_wrap = ttk.Frame(shot_hdr, style="Card.TFrame")
-        shot_title_wrap.pack(side="left")
-        ttk.Label(shot_title_wrap, text="Screen Preview", style="CardTitle.TLabel").pack(
+        ttk.Label(shot_hdr, text="Screen Preview", style="CardTitle.TLabel").pack(
             side="left"
         )
         ttk.Label(
-            shot_title_wrap, textvariable=self.resolution_var, style="CardHint.TLabel"
-        ).pack(side="left", padx=(8, 0))
+            shot_hdr, textvariable=self.resolution_var, style="CardHint.TLabel"
+        ).pack(side="right")
 
-        shot_btns = ttk.Frame(shot_hdr, style="Card.TFrame")
-        shot_btns.pack(side="right")
-        ttk.Button(
-            shot_btns, text="Clear", style="Secondary.TButton", command=self.clear
-        ).pack(side="right", padx=(6, 0))
+        shot_btns = ttk.Frame(shot_card, style="Card.TFrame")
+        shot_btns.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.capture_btn = ttk.Button(
             shot_btns,
             text="Capture screen (2s)",
             style="Primary.TButton",
             command=self.capture,
         )
-        self.capture_btn.pack(side="right")
+        self.capture_btn.pack(side="left")
+        self.region_btn = ttk.Button(
+            shot_btns,
+            text="Capture region",
+            style="Secondary.TButton",
+            command=self.capture_region,
+        )
+        self.region_btn.pack(side="left", padx=(8, 0))
+        ttk.Button(
+            shot_btns, text="Clear", style="Secondary.TButton", command=self.clear
+        ).pack(side="right")
 
         preview_well = tk.Frame(
             shot_card,
@@ -375,16 +412,17 @@ class App:
             highlightthickness=1,
             bd=0,
         )
-        preview_well.grid(row=1, column=0, sticky="nsew")
+        preview_well.grid(row=2, column=0, sticky="nsew")
         preview_well.pack_propagate(False)
 
         self.image = tk.Label(
             preview_well,
-            text="No screenshot captured\n\nClick 'Capture screen (2s)' and switch to your target window.",
+            text="No screenshot captured\n\nClick 'Capture screen (2s)' or 'Capture region' to begin.",
             bg=PALETTE["surface_alt"],
             fg=PALETTE["text_dim"],
             font=("Segoe UI", 10),
             justify="center",
+            wraplength=380,
         )
         self.image.pack(fill="both", expand=True, padx=8, pady=8)
 
@@ -438,7 +476,7 @@ class App:
             font=("Segoe UI", 10),
         )
         self.question.pack(fill="both", expand=True)
-        self.question.insert("1.0", "What is on my screen? Guide me on what to do next.")
+        self.question.insert("1.0", "What is on my screen? explain")
 
         q_footer = ttk.Frame(q_card, style="Card.TFrame")
         q_footer.grid(row=3, column=0, sticky="ew", pady=(10, 0))
@@ -512,7 +550,46 @@ class App:
             style="Footer.TLabel",
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
-    def _set_status(self, message: str, level: str = "info", busy: bool = False):
+    def _set_progress(self, pct: int):
+        pct = max(0, min(100, pct))
+        self._progress_pct = pct
+        filled = pct // 10
+        fill_color = PALETTE["success"] if pct == 100 else PALETTE["accent"]
+        for i, box in enumerate(self._progress_boxes):
+            is_on = i < filled
+            self.progress_canvas.itemconfigure(
+                box,
+                fill=fill_color if is_on else PALETTE["surface_alt"],
+                outline=fill_color if is_on else PALETTE["border"],
+            )
+        self.progress_label.configure(text=f"{pct}%")
+
+    def _cancel_progress_timers(self):
+        if self._progress_after_id is not None:
+            self.root.after_cancel(self._progress_after_id)
+            self._progress_after_id = None
+        if self._hide_after_id is not None:
+            self.root.after_cancel(self._hide_after_id)
+            self._hide_after_id = None
+
+    def _tick_progress(self, max_auto: int, step_ms: int):
+        if not self._busy:
+            return
+        if self._progress_pct < max_auto:
+            self._set_progress(min(self._progress_pct + 10, max_auto))
+            next_ms = step_ms if self._progress_pct < 60 else int(step_ms * 1.6)
+            self._progress_after_id = self.root.after(
+                next_ms, lambda: self._tick_progress(max_auto, step_ms)
+            )
+
+    def _set_status(
+        self,
+        message: str,
+        level: str = "info",
+        busy: bool = False,
+        ok: bool = True,
+        step_ms: int = 1600,
+    ):
         colors = {
             "info": PALETTE["info"],
             "success": PALETTE["success"],
@@ -521,14 +598,25 @@ class App:
         }
         self.status.set(message)
         self.status_dot.configure(fg=colors.get(level, PALETTE["info"]))
-        if busy and not self._busy:
-            self.progress.pack(side="right", padx=(12, 0))
-            self.progress.start(12)
-            self._busy = True
-        elif not busy and self._busy:
-            self.progress.stop()
-            self.progress.pack_forget()
+        if busy:
+            self._cancel_progress_timers()
+            if not self._busy:
+                self.progress_wrap.pack(side="right", padx=(12, 0))
+                self._busy = True
+            self._set_progress(10)
+            self._progress_after_id = self.root.after(
+                step_ms, lambda: self._tick_progress(90, step_ms)
+            )
+        elif self._busy:
+            self._cancel_progress_timers()
             self._busy = False
+            if ok:
+                self._set_progress(100)
+                self._hide_after_id = self.root.after(
+                    1800, self.progress_wrap.pack_forget
+                )
+            else:
+                self.progress_wrap.pack_forget()
 
     def _set_question(self, text: str):
         self.question.delete("1.0", "end")
@@ -558,9 +646,20 @@ class App:
         self.resolution_var.set("")
         self.image.configure(
             image="",
-            text="No screenshot captured\n\nClick 'Capture screen (2s)' and switch to your target window.",
+            text="No screenshot captured\n\nClick 'Capture screen (2s)' or 'Capture region' to begin.",
         )
         self._set_status("Screenshot cleared.", "info")
+
+    def _set_shot(self, image: Image.Image, status_msg: str):
+        self.shot = image
+        self.resolution_var.set(f"{self.shot.width} × {self.shot.height}")
+        p = self.shot.copy()
+        max_w = max(self.image.winfo_width() - 16, 420)
+        max_h = max(self.image.winfo_height() - 16, 260)
+        p.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+        self.preview = ImageTk.PhotoImage(p)
+        self.image.configure(image=self.preview, text="")
+        self._set_status(status_msg, "success")
 
     def capture(self):
         self.root.withdraw()
@@ -570,21 +669,131 @@ class App:
         try:
             with mss.mss() as s:
                 raw = s.grab(s.monitors[1])
-                self.shot = Image.frombytes("RGB", raw.size, raw.rgb)
-            self.resolution_var.set(f"{self.shot.width} × {self.shot.height}")
-            p = self.shot.copy()
-            max_w = max(self.image.winfo_width() - 16, 420)
-            max_h = max(self.image.winfo_height() - 16, 260)
-            p.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
-            self.preview = ImageTk.PhotoImage(p)
-            self.image.configure(image=self.preview, text="")
-            self._set_status(
-                "Screenshot ready. Review it before asking AI.", "success"
-            )
+                shot = Image.frombytes("RGB", raw.size, raw.rgb)
+            self._set_shot(shot, "Screenshot ready. Review it before asking AI.")
         except Exception as e:
             self._set_status(f"Capture failed: {e}", "error")
         finally:
             self.root.deiconify()
+
+    def capture_region(self):
+        self.root.withdraw()
+        self.root.after(300, self._open_region_selector)
+
+    def _open_region_selector(self):
+        try:
+            with mss.mss() as s:
+                mon = s.monitors[1]
+                raw = s.grab(mon)
+                full_shot = Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception as e:
+            self.root.deiconify()
+            self._set_status(f"Capture failed: {e}", "error")
+            return
+
+        overlay = tk.Toplevel(self.root)
+        overlay.overrideredirect(True)
+        overlay.attributes("-topmost", True)
+        overlay.geometry(f"{mon['width']}x{mon['height']}+{mon['left']}+{mon['top']}")
+        overlay.configure(cursor="crosshair")
+
+        dimmed = ImageEnhance.Brightness(full_shot).enhance(0.5)
+        bg_photo = ImageTk.PhotoImage(dimmed)
+
+        canvas = tk.Canvas(
+            overlay,
+            width=mon["width"],
+            height=mon["height"],
+            highlightthickness=0,
+            bd=0,
+        )
+        canvas.pack(fill="both", expand=True)
+        canvas._bg_photo = bg_photo
+        canvas.create_image(0, 0, anchor="nw", image=bg_photo)
+
+        # Top instruction pill
+        hint_w = 430
+        hx = mon["width"] // 2
+        canvas.create_rectangle(
+            hx - hint_w // 2,
+            16,
+            hx + hint_w // 2,
+            48,
+            fill=PALETTE["surface"],
+            outline=PALETTE["border"],
+            width=1,
+        )
+        canvas.create_text(
+            hx,
+            32,
+            text="Drag to select a region   •   Esc or Right-click to cancel",
+            fill=PALETTE["text"],
+            font=("Segoe UI", 10, "bold"),
+        )
+
+        state = {"x0": 0, "y0": 0, "rect": None, "label": None}
+
+        def cancel(_event=None):
+            overlay.destroy()
+            self.root.deiconify()
+            self._set_status("Region selection cancelled.", "info")
+
+        def on_press(event):
+            state["x0"] = event.x
+            state["y0"] = event.y
+            if state["rect"]:
+                canvas.delete(state["rect"])
+            if state["label"]:
+                canvas.delete(state["label"])
+            state["rect"] = canvas.create_rectangle(
+                event.x,
+                event.y,
+                event.x,
+                event.y,
+                outline=PALETTE["info"],
+                width=2,
+            )
+            state["label"] = canvas.create_text(
+                event.x,
+                max(event.y - 12, 12),
+                text="",
+                fill=PALETTE["info"],
+                font=("Segoe UI", 9, "bold"),
+                anchor="sw",
+            )
+
+        def on_drag(event):
+            if not state["rect"]:
+                return
+            x1, y1 = min(state["x0"], event.x), min(state["y0"], event.y)
+            x2, y2 = max(state["x0"], event.x), max(state["y0"], event.y)
+            canvas.coords(state["rect"], x1, y1, x2, y2)
+            canvas.coords(state["label"], x1, max(y1 - 6, 16))
+            canvas.itemconfigure(state["label"], text=f"{x2 - x1} × {y2 - y1}")
+
+        def on_release(event):
+            x1, y1 = min(state["x0"], event.x), min(state["y0"], event.y)
+            x2, y2 = max(state["x0"], event.x), max(state["y0"], event.y)
+            x1 = max(0, min(x1, full_shot.width))
+            y1 = max(0, min(y1, full_shot.height))
+            x2 = max(0, min(x2, full_shot.width))
+            y2 = max(0, min(y2, full_shot.height))
+            if (x2 - x1) < 10 or (y2 - y1) < 10:
+                cancel()
+                return
+            cropped = full_shot.crop((x1, y1, x2, y2))
+            overlay.destroy()
+            self.root.deiconify()
+            self._set_shot(
+                cropped, "Selected region ready. Review it before asking AI."
+            )
+
+        overlay.bind("<Escape>", cancel)
+        canvas.bind("<Button-3>", cancel)
+        canvas.bind("<ButtonPress-1>", on_press)
+        canvas.bind("<B1-Motion>", on_drag)
+        canvas.bind("<ButtonRelease-1>", on_release)
+        overlay.focus_force()
 
     def load_models(self):
         url = self.url.get().strip().rstrip("/")
@@ -604,7 +813,9 @@ class App:
 
     def _on_load_error(self, err: Exception):
         self.load_btn.configure(state="normal")
-        self._set_status(f"Connection failed: {err}", "error", busy=False)
+        self._set_status(
+            f"Connection failed: {err}", "error", busy=False, ok=False
+        )
 
     def show_models(self, names: list[str]):
         self.load_btn.configure(state="normal")
@@ -626,7 +837,8 @@ class App:
         model = self.model.get().strip()
         if self.shot is None or not q or not model:
             messagebox.showinfo(
-                "GuideMe", "Capture a screen, enter a question and select a model."
+                "Screen Assistant by AI",
+                "Capture a screen, enter a question and select a model.",
             )
             return
         if not messagebox.askokcancel(
@@ -690,6 +902,7 @@ class App:
                 "Analysis failed. Check Ollama and model compatibility.",
                 "error",
                 busy=False,
+                ok=False,
             )
         self.ask_btn.configure(state="normal")
 
